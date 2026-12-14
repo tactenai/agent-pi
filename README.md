@@ -2,7 +2,7 @@
 
 A self-hosted, multi-user AI agent server in TypeScript: give it an `agent.json`, an OpenAI-compatible model and your MCP tools, and it serves durable, streaming agent sessions over one HTTP endpoint.
 
-[![test](https://github.com/xiant10/agent-pi/actions/workflows/test.yml/badge.svg)](https://github.com/xiant10/agent-pi/actions/workflows/test.yml)
+[![test](https://github.com/tactenai/agent-pi/actions/workflows/test.yml/badge.svg)](https://github.com/tactenai/agent-pi/actions/workflows/test.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 ![TypeScript](https://img.shields.io/badge/TypeScript-Node%2024-3178c6.svg)
 
@@ -14,14 +14,14 @@ A self-hosted, multi-user AI agent server in TypeScript: give it an `agent.json`
 - **Tools and skills on demand.** MCP servers and in-process tools are offered to the model only when the conversation needs them; sub-agents are just tools.
 - **Configuration, not code.** An agent is a folder with `agent.json`, prompts and skills. When you need code, plugins hook every step: before the prompt, around each tool call, on the final answer.
 
-agent-pi is part of [t10](https://github.com/xiant10/t10-quickstart), a platform for running AI agents for a team, but it runs on its own.
+agent-pi is part of [t10](https://github.com/tactenai/t10-quickstart), a platform for running AI agents for a team, but it runs on its own.
 
 ## Quick start
 
 You need Node 24.21+ and any OpenAI-compatible endpoint (OpenAI, vLLM, Ollama, a gateway).
 
 ```bash
-git clone https://github.com/xiant10/agent-pi && cd agent-pi && npm ci
+git clone https://github.com/tactenai/agent-pi && cd agent-pi && npm ci
 AUTH_KIND=static AGENT_TOKENS='{"dev-token":"dev"}' LLM_IDENTITY_HEADERS=none \
   LLM_BASE_URL=https://api.openai.com/v1 LLM_API_KEY=sk-... \
   FAST_MODEL_ID=gpt-4.1-mini SMART_MODEL_ID=gpt-4.1 npm start
