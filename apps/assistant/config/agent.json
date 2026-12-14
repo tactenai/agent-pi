@@ -71,8 +71,8 @@
 	],
 	"skillsDir": "../skills",
 	"tenantSkills": { "url": "${AGENT_CONTROL_URL:-}" },
-	"tenantConnectors": { "gatewayUrl": "${TOOL_GATEWAY_URL:-}" },
-	"tenantConfig": { "url": "${AGENT_TENANT_CONFIG_URL:-}" },
+	"tenantConnectors": { "gatewayUrl": "${TOOLS_URL:-}" },
+	"tenantConfig": { "url": "${AGENT_CONTROL_URL:-}" },
 	"plugins": [
 		{ "use": "guardrails" },
 		{ "use": "shortcuts", "options": { "faqFile": "../content/faq.json", "assistantName": "Ava" } },

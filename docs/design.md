@@ -290,7 +290,7 @@ refresh re-installs that extension in place. The meta-tools live in the `agent.c
 `pi.agent.tools` is a name array, the exact set offered. Activation edits that array and an `app.tools` document
 (activation order, for eviction) in one commit from the tool's `api.commit()`.
 
-**Tenant connectors.** Built today: with `tenantConnectors.gatewayUrl` (`TOOL_GATEWAY_URL`) and `tenantSkills.url`,
+**Tenant connectors.** Built today: with `tenantConnectors.gatewayUrl` (`TOOLS_URL`) and `tenantSkills.url`,
 `TenantConnectors` (`src/tools/tenant.ts`) reads a tenant's published schemas from `GET /v1/runtime/connectors` and
 calls `<gatewayUrl>/mcp/connector/<id>`. Proposed, replacing it: the gateway serves a tenant's connectors as one MCP
 server, `/mcp/tenant`, and the assistant configures it as an `auth: "grant"` server with `perTenant: true`. Such a
@@ -302,8 +302,17 @@ agent-pi holds no connector IDs. `skills.tools` then returns the shared catalog 
 from control. See [`t10-agent-control/docs/tenant-connectors.md`](../../t10-agent-control/docs/tenant-connectors.md),
 "Control, gateway and harness".
 
+**Tools through the gateway.** With the `tools` module on, t10-deploy points `COLLAB_MCP_URL`, `KNOWLEDGE_MCP_URL` and
+`MODULES_MCP_URL` at ai-gateway-tools' `/mcp/collab`, `/mcp/knowledge` and `/mcp/modules`, and the run's grant names
+only the gateways (`GRANT_AUDIENCES`: `ai-gateway-tools`, `ai-gateway-llm`), so every tool call is checked and recorded
+there and the pool claims `tools_via_gateway`. Nothing in the harness changes: an `auth: "grant"` server lists its
+tools at startup with no token, which the gateway answers as it would anyone's, and calls with a token minted from the
+conversation's grant. The workspace's agent conformance suite runs in this wiring with `--gateway`, and in `make check`.
+Without the module the same servers point at the modules themselves, as in Light.
+
 **A tenant's customization.** Built: `TenantConfigs` (`src/tenant-config.ts`) reads `GET /v1/runtime/config` per
-tenant and principal, and `TurnPins` holds it with the turn's skills. agent-ti cuts tools when it builds each request;
+tenant and principal from t10-agent-control at `tenantConfig.url` (`AGENT_CONTROL_URL`, the same control as tenant
+skills), and `TurnPins` holds it with the turn's skills. agent-ti cuts tools when it builds each request;
 pi-durable has no hook for that, because `pi.agent.tools` is the exact offered set and `beforeRequest` only changes
 messages. So the cut happens where that set changes: session creation, preloading, `search_tools` and `load_skill` use
 a view without the tools turned off, and admitting a turn withdraws any offered tool the pinned version turns off, in

@@ -95,7 +95,7 @@ spec:
             - name: MODULES_MCP_URL
               value: http://ai-gateway-tools.t10.svc.cluster.local:18095/mcp/modules
             # Tenants' own connectors, at /mcp/connector/<id>, when AGENT_CONTROL_URL is set.
-            - name: TOOL_GATEWAY_URL
+            - name: TOOLS_URL
               value: http://ai-gateway-tools.t10.svc.cluster.local:18095
             - name: GRANT_ACTIONS
               value: agent:use,work:read,work:propose,work:act,work:apply,knowledge:read,memory:read,memory:propose,memory:act,memory:apply
