@@ -1,12 +1,50 @@
 # agent-pi
 
-A reusable multi-user agent harness built on [`@earendil-works/pi-durable`](https://www.npmjs.com/package/@earendil-works/pi-durable), and the apps built on it.
+A self-hosted, multi-user AI agent server in TypeScript: give it an `agent.json`, an OpenAI-compatible model and your MCP tools, and it serves durable, streaming agent sessions over one HTTP endpoint.
 
-## Project Description
+[![test](https://github.com/xiant10/agent-pi/actions/workflows/test.yml/badge.svg)](https://github.com/xiant10/agent-pi/actions/workflows/test.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+![TypeScript](https://img.shields.io/badge/TypeScript-Node%2024-3178c6.svg)
 
-**agent-pi** is the reference AI agent runtime harness for the t10 platform. It encapsulates agent conversational state, durable execution, prompt management, dynamic tool resolution, and multi-user session lifecycle across both text and voice modalities.
+## Why agent-pi
 
-### Key Capabilities
+- **Sessions survive crashes.** Sessions, turns and tool calls are committed to SQLite as they happen (via [`@earendil-works/pi-durable`](https://www.npmjs.com/package/@earendil-works/pi-durable)), so a restarted process resumes the work it was doing.
+- **Many users, one server.** Every request carries a token (JWT, or static tokens for development); sessions, limits and tenants are per user.
+- **Built for chat and voice.** Answers stream as SSE text deltas and as `speech` events, whole sentences ready for TTS. Callers can steer a running turn or interrupt it (barge-in).
+- **Tools and skills on demand.** MCP servers and in-process tools are offered to the model only when the conversation needs them; sub-agents are just tools.
+- **Configuration, not code.** An agent is a folder with `agent.json`, prompts and skills. When you need code, plugins hook every step: before the prompt, around each tool call, on the final answer.
+
+agent-pi is part of [t10](https://github.com/xiant10/t10-quickstart), a platform for running AI agents for a team, but it runs on its own.
+
+## Quick start
+
+You need Node 24.21+ and any OpenAI-compatible endpoint (OpenAI, vLLM, Ollama, a gateway).
+
+```bash
+git clone https://github.com/xiant10/agent-pi && cd agent-pi && npm ci
+AUTH_KIND=static AGENT_TOKENS='{"dev-token":"dev"}' LLM_IDENTITY_HEADERS=none \
+  LLM_BASE_URL=https://api.openai.com/v1 LLM_API_KEY=sk-... \
+  FAST_MODEL_ID=gpt-4.1-mini SMART_MODEL_ID=gpt-4.1 npm start
+
+# In another terminal: create a session, then ask it something
+RPC=(-s localhost:9800/agent -H 'authorization: Bearer dev-token' -H 'content-type: application/json')
+SID=$(curl "${RPC[@]}" -d '{"jsonrpc":"2.0","id":1,"method":"session.create","params":{}}' | sed 's/.*"sessionId":"\([^"]*\)".*/\1/')
+curl "${RPC[@]}" -d '{"jsonrpc":"2.0","id":2,"method":"session.prompt","params":{"sessionId":"'$SID'","input":"Write a haiku about servers that never forget.","wait":true}}'
+```
+
+Add `-H 'accept: text/event-stream'` and drop `"wait"` to stream the answer as it's written. The [Protocol](#protocol) section has every method and event. A `.env` file in the repository root is read at startup and fills in variables the shell doesn't set.
+
+Docker (build context is the repository root):
+
+```bash
+cp .env.example .env   # set the LLM_* values, and JWT_* for real tokens
+docker compose -f apps/assistant/compose.yml up -d --build
+curl localhost:9800/readyz
+```
+
+## What's inside
+
+**agent-pi** is a reusable multi-user agent harness, and the apps built on it. It holds an agent's conversation state, durable execution, prompts, tool resolution and session lifecycle, for text and voice alike.
 
 - **Streamable HTTP**: Implements the MCP 2025-06-18 transport shape with JSON-RPC methods, SSE responses, and resumable event streams.
 - **JWT & Grant Verification**: Verifies ES256 identity tokens and delegated caller grants before running turns.
@@ -34,20 +72,7 @@ Dockerfile             one image holding every agent; AGENT_CONFIG picks the age
 A new agent is another `apps/<name>` with its own config, prompts, and skills. It runs on the shared runtime, or on its
 own entry point if it has plugins of its own (see the [developer guide](docs/guides/developer-guide.md#create-an-app)).
 
-## Quick start
-
-```bash
-npm ci
-AUTH_KIND=static AGENT_TOKENS='{"dev-token":"dev"}' LLM_BASE_URL=http://localhost:8000/v1 npm start
-```
-
-Docker (build context is the repository root):
-
-```bash
-cp .env.example .env   # set JWT_* and LLM_* values
-docker compose -f apps/assistant/compose.yml up -d --build
-curl localhost:9800/readyz
-```
+## Running from source
 
 Node 24.21+ runs the `.ts` sources directly (type stripping); there is no build step. Workspace packages resolve
 through symlinks to their real paths, so type stripping applies to them. To publish `agent-pi` to a registry, add a
