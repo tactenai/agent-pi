@@ -1,5 +1,7 @@
 # agent-pi
 
+> **Part of [t10](https://github.com/tactenai/t10)**, the self-hosted platform for AI agents that act for a whole team, each with the permissions of the person who asked. Start there to run everything in about five minutes, and star it if it helps.
+
 A self-hosted, multi-user AI agent server in TypeScript: give it an `agent.json`, an OpenAI-compatible model and your MCP tools, and it serves durable, streaming agent sessions over one HTTP endpoint.
 
 [![test](https://github.com/tactenai/agent-pi/actions/workflows/test.yml/badge.svg)](https://github.com/tactenai/agent-pi/actions/workflows/test.yml)
@@ -14,7 +16,7 @@ A self-hosted, multi-user AI agent server in TypeScript: give it an `agent.json`
 - **Tools and skills on demand.** MCP servers and in-process tools are offered to the model only when the conversation needs them; sub-agents are just tools.
 - **Configuration, not code.** An agent is a folder with `agent.json`, prompts and skills. When you need code, plugins hook every step: before the prompt, around each tool call, on the final answer.
 
-agent-pi is part of [t10](https://github.com/tactenai/t10-quickstart), a platform for running AI agents for a team, but it runs on its own.
+agent-pi is part of [t10](https://github.com/tactenai/t10), a platform for running AI agents for a team, but it runs on its own.
 
 ## Quick start
 
