@@ -290,6 +290,13 @@ refresh re-installs that extension in place. The meta-tools live in the `agent.c
 `pi.agent.tools` is a name array, the exact set offered. Activation edits that array and an `app.tools` document
 (activation order, for eviction) in one commit from the tool's `api.commit()`.
 
+**MCP versions.** A server is asked with `initialize` first, so one of an older version sees what it always saw, and with
+`server/discover` when it refuses (`src/mcp/client.ts`, over `pi-mcp`). The answer is remembered per server and found again
+when a call is refused for its version, which means the call didn't run. `2026-07-28` adds headers that repeat the call,
+`Mcp-Param-*` among them for parameters a tool's schema marks with `x-mcp-header`; a tool whose marks break the rules isn't
+offered. agent-pi declares no client capability, so a result that isn't final (`input_required`) becomes a tool error that
+holds the question as data, and the call isn't sent again.
+
 **Tenant connectors.** Built today: with `tenantConnectors.gatewayUrl` (`TOOLS_URL`) and `tenantSkills.url`,
 `TenantConnectors` (`src/tools/tenant.ts`) reads a tenant's published schemas from `GET /v1/runtime/connectors` and
 calls `<gatewayUrl>/mcp/connector/<id>`. Proposed, replacing it: the gateway serves a tenant's connectors as one MCP

@@ -9,14 +9,13 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { discovery, handshakeVersion, type McpMessage, readMessage, resultFor, unknownMethod } from "./mcp/message.ts";
 
 export const DOCS_ROUTE = "/docs/mcp";
 
 type Section = { heading: string; slug: string; level: number; start: number; end: number; text: string };
 type Doc = { id: string; title: string; audience: string; kind: string; status: string; summary: string; body: string; sections: Section[] };
-type Rpc = { jsonrpc?: string; id?: unknown; method?: string; params?: any };
 
-const VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const MAX_BODY = 64 * 1024;
 const ORDER: Record<string, number> = { guide: 0, reference: 1, design: 2 };
 
@@ -92,7 +91,7 @@ function snippet(text: string, ts: string[]): string {
 
 export type DocsOptions = { readonly component: string; readonly summary: string; readonly version?: string; readonly dir: string };
 
-/** Answers MCP over Streamable HTTP for `DOCS_ROUTE`: one JSON-RPC message per POST, no session, no token. */
+/** Answers MCP over Streamable HTTP for `DOCS_ROUTE`: one JSON-RPC message per POST, no session, no token, in every version `mcp/message.ts` reads. */
 export function docsHandler(options: DocsOptions): (req: IncomingMessage, res: ServerResponse) => void {
 	const docs = loadDocs(options.dir);
 	const version = options.version || "unknown";
@@ -199,43 +198,44 @@ export function docsHandler(options: DocsOptions): (req: IncomingMessage, res: S
 		}
 	}
 
-	function answer(m: Rpc): { result?: unknown; error?: { code: number; message: string } } {
+	const info = { name: c, title: `${c} docs`, version };
+	const capabilities = { tools: {}, resources: {} };
+	const instructions = `The docs of ${c} for people building on t10. Start with docs_overview, then docs_search or docs_read.`;
+
+	/** The result, an error for a request that names nothing here, or undefined for a method there isn't. */
+	function answer(m: McpMessage): { result: object } | { error: { code: number; message: string } } | undefined {
+		// What it lists is the same for everyone, so anyone may keep it.
+		const listed = (result: object) => ({ result: resultFor(m, result, "public") });
+		const invalid = (message: string) => ({ error: { code: -32602, message } });
 		switch (m.method) {
-			case "initialize": {
-				const asked = m.params?.protocolVersion;
-				return {
-					result: {
-						protocolVersion: VERSIONS.includes(asked) ? asked : VERSIONS[0],
-						capabilities: { tools: {}, resources: {} },
-						serverInfo: { name: c, title: `${c} docs`, version },
-						instructions: `The docs of ${c} for people building on t10. Start with docs_overview, then docs_search or docs_read.`,
-					},
-				};
-			}
+			case "initialize":
+				if (m.current) return undefined;
+				return { result: { protocolVersion: handshakeVersion(m.params.protocolVersion), capabilities, serverInfo: info, instructions } };
 			case "ping":
-				return { result: {} };
+				return m.current ? undefined : { result: {} };
+			case "server/discover":
+				return m.current ? listed({ ...discovery(info), capabilities, instructions }) : undefined;
 			case "tools/list":
-				return { result: { tools } };
+				return listed({ tools });
 			case "tools/call": {
-				const name = m.params?.name;
-				const args = m.params?.arguments ?? {};
-				if (typeof name !== "string" || typeof args !== "object" || Array.isArray(args)) return { error: { code: -32602, message: "params need a tool name and object arguments" } };
+				const { name } = m.params;
+				const args = m.params.arguments ?? {};
+				if (typeof name !== "string" || typeof args !== "object" || Array.isArray(args)) return invalid("params need a tool name and object arguments");
 				const out = call(name, args as Record<string, unknown>);
-				return out === undefined ? { error: { code: -32602, message: "unknown tool" } } : { result: out };
+				return out === undefined ? invalid("unknown tool") : { result: resultFor(m, out) };
 			}
 			case "resources/list":
-				return { result: { resources: ids.map((id) => ({ uri: `t10://${c}/${id}`, name: id, title: docs.get(id)!.title, description: docs.get(id)!.summary, mimeType: "text/markdown" })) } };
+				return listed({ resources: ids.map((id) => ({ uri: `t10://${c}/${id}`, name: id, title: docs.get(id)!.title, description: docs.get(id)!.summary, mimeType: "text/markdown" })) });
 			case "resources/read": {
-				const uri = m.params?.uri;
+				const { uri } = m.params;
 				const prefix = `t10://${c}/`;
 				const d = typeof uri === "string" && uri.startsWith(prefix) ? docs.get(uri.slice(prefix.length)) : undefined;
-				if (!d) return { error: { code: -32002, message: "unknown resource" } };
-				return { result: { contents: [{ uri, mimeType: "text/markdown", text: d.body }] } };
+				return d === undefined ? invalid("unknown resource") : listed({ contents: [{ uri, mimeType: "text/markdown", text: d.body }] });
 			}
 			case "resources/templates/list":
-				return { result: { resourceTemplates: [] } };
+				return listed({ resourceTemplates: [] });
 			default:
-				return { error: { code: -32601, message: "unknown method" } };
+				return undefined;
 		}
 	}
 
@@ -269,16 +269,16 @@ export function docsHandler(options: DocsOptions): (req: IncomingMessage, res: S
 			else chunks.push(chunk);
 		});
 		req.on("end", () => {
-			let m: Rpc;
-			try {
-				m = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Rpc;
-				if (typeof m !== "object" || m === null) throw new Error();
-			} catch {
-				return send(res, 400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "the body isn't a JSON-RPC message" } });
+			const read = readMessage(Buffer.concat(chunks).toString("utf8"), req.headers);
+			if ("refusal" in read) return send(res, read.refusal.status, read.refusal.body);
+			const m = read.message;
+			if (m.id === undefined) return send(res, 202);
+			const out = answer(m);
+			if (out === undefined) {
+				const { status, body } = unknownMethod(m);
+				return send(res, status, body);
 			}
-			if (m.id === undefined || m.id === null) return send(res, 202);
-			if (m.jsonrpc !== "2.0" || typeof m.method !== "string") return send(res, 200, { jsonrpc: "2.0", id: m.id, error: { code: -32600, message: "not a JSON-RPC 2.0 request" } });
-			send(res, 200, { jsonrpc: "2.0", id: m.id, ...answer(m) });
+			send(res, 200, { jsonrpc: "2.0", id: m.id, ...out });
 		});
 	};
 }

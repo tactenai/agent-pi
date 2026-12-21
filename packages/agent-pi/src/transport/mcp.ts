@@ -1,16 +1,16 @@
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS } from "@earendil-works/pi-mcp";
 import { ownerKey, type Principal } from "../auth/authenticator.ts";
 import type { ExposedToolConfig } from "../config.ts";
 import { AppError, RPC } from "../errors.ts";
 import { HOPS_META, TURN_META, validTurnId } from "../identity.ts";
+import { discovery, handshakeVersion, type McpId, type McpMessage, readMessage, resultFor, unknownMethod } from "../mcp/message.ts";
 import type { AgentService, TaskOutcome } from "../service.ts";
 import type { Logger } from "../util/log.ts";
 import { validTraceparent } from "../util/tracing.ts";
 import { SseStream } from "./sse.ts";
-import { parseRequest, readBody, rpcError, type RpcId, type RpcRequest, toAppError, TRACE_HEADER, writeJson } from "./streamable-http.ts";
+import { readBody, rpcError, toAppError, TRACE_HEADER, writeJson } from "./streamable-http.ts";
 
 const MCP_SESSION_HEADER = "mcp-session-id";
 
@@ -36,8 +36,9 @@ export type McpEndpointOptions = {
 
 /**
  * This agent as an MCP server over Streamable HTTP: the tools the config declares, each a one-shot task. Stateless, so
- * any replica can serve a call. The `Mcp-Session-Id` it hands out stores nothing: cancels arrive on their own POST and
- * name a request id, and every client numbers its requests from 1, so the id tells whose call a cancel means.
+ * any replica can serve a call. A client of the current version cancels by closing its request. One of an older version
+ * sends the cancel on its own POST and names a request id, and every client numbers its requests from 1, so `initialize`
+ * hands those an `Mcp-Session-Id`, which stores nothing and tells whose call a cancel means.
  */
 export class McpEndpoint {
 	readonly #options: McpEndpointOptions;
@@ -56,45 +57,47 @@ export class McpEndpoint {
 			writeJson(res, 415, { error: "expected application/json" });
 			return;
 		}
-		let request: RpcRequest;
+		let raw: string;
 		try {
-			request = parseRequest(await readBody(req, this.#options.maxBodyBytes));
+			raw = await readBody(req, this.#options.maxBodyBytes);
 		} catch (error) {
 			const rpc = error instanceof AppError ? error : new AppError("parse_error", 400, RPC.parseError, "invalid JSON");
 			writeJson(res, rpc.status, rpcError(null, rpc));
 			return;
 		}
-		if (request.id === undefined) {
-			if (request.method === "notifications/cancelled") this.#calls.get(callKey(req, principal, request.params.requestId))?.abort();
+		const read = readMessage(raw, req.headers);
+		if ("refusal" in read) {
+			writeJson(res, read.refusal.status, read.refusal.body);
+			return;
+		}
+		const request = read.message;
+		const { id, current } = request;
+		if (id === undefined) {
+			if (request.method === "notifications/cancelled" && !current) this.#calls.get(callKey(req, principal, request.params.requestId))?.abort();
 			res.writeHead(202).end();
 			return;
 		}
-		const { id } = request;
-		const reply = (result: unknown, headers?: Record<string, string>) => writeJson(res, 200, { jsonrpc: "2.0", id, result }, headers);
-		switch (request.method) {
-			case "initialize":
-				return reply(
-					{
-						protocolVersion: negotiated(request.params.protocolVersion),
-						capabilities: { tools: {} },
-						serverInfo: { name: this.#options.agent, version: "0.1.0" },
-					},
-					{ [MCP_SESSION_HEADER]: randomUUID() },
-				);
-			case "ping":
-				return reply({});
-			case "tools/list":
-				return reply({
-					tools: this.#options.tools.map((tool) => ({ name: tool.name, description: tool.description, inputSchema: TASK_SCHEMA })),
-				});
-			case "tools/call":
-				return this.#call(req, res, principal, request, id);
-			default:
-				writeJson(res, 200, rpcError(id, new AppError("method_not_found", 404, RPC.methodNotFound, `unknown method ${request.method}`)));
+		const reply = (result: object, headers?: Record<string, string>) => writeJson(res, 200, { jsonrpc: "2.0", id, result }, headers);
+		const info = { name: this.#options.agent, version: "0.1.0" };
+		const capabilities = { tools: {} };
+		if (request.method === "tools/list") {
+			const tools = this.#options.tools.map((tool) => ({ name: tool.name, description: tool.description, inputSchema: TASK_SCHEMA }));
+			return reply(resultFor(request, { tools }, "private"));
 		}
+		if (request.method === "tools/call") return this.#call(req, res, principal, request, id);
+		if (current && request.method === "server/discover") return reply(resultFor(request, { ...discovery(info), capabilities }, "private"));
+		if (!current && request.method === "ping") return reply({});
+		if (!current && request.method === "initialize") {
+			return reply(
+				{ protocolVersion: handshakeVersion(request.params.protocolVersion), capabilities, serverInfo: info },
+				{ [MCP_SESSION_HEADER]: randomUUID() },
+			);
+		}
+		const { status, body } = unknownMethod(request);
+		writeJson(res, status, body);
 	}
 
-	async #call(req: IncomingMessage, res: ServerResponse, principal: Principal, request: RpcRequest, id: RpcId): Promise<void> {
+	async #call(req: IncomingMessage, res: ServerResponse, principal: Principal, request: McpMessage, id: McpId): Promise<void> {
 		const { service, tools, keepAliveMs, log } = this.#options;
 		const params = request.params as { name?: unknown; arguments?: { task?: unknown }; _meta?: Record<string, unknown> };
 		const tool = tools.find((candidate) => candidate.name === params.name);
@@ -122,12 +125,12 @@ export class McpEndpoint {
 		heartbeat.unref();
 
 		const controller = new AbortController();
-		const key = callKey(req, principal, id);
-		this.#calls.set(key, controller);
+		const key = request.current ? undefined : callKey(req, principal, id);
+		if (key !== undefined) this.#calls.set(key, controller);
 		res.once("close", () => {
 			if (!res.writableFinished) controller.abort();
 		});
-		let result: unknown;
+		let result: object;
 		try {
 			if (hops > MAX_HOPS) throw new AppError("too_many_hops", 422, RPC.rejected, `this call passed through more than ${MAX_HOPS} agents`);
 			log.info("mcp.call", { tool: tool.name, owner: ownerKey(principal), hops, ...(principal.agent === undefined ? {} : { runtime: principal.agent.runtime }) });
@@ -152,8 +155,9 @@ export class McpEndpoint {
 			result = toolError(toAppError(error, log).message);
 		} finally {
 			clearInterval(heartbeat);
-			this.#calls.delete(key);
+			if (key !== undefined) this.#calls.delete(key);
 		}
+		result = resultFor(request, result);
 		if (stream === undefined) {
 			if (!res.destroyed) writeJson(res, 200, { jsonrpc: "2.0", id, result });
 			return;
@@ -163,17 +167,13 @@ export class McpEndpoint {
 	}
 }
 
-function taskResult(outcome: TaskOutcome): unknown {
+function taskResult(outcome: TaskOutcome): object {
 	if (outcome.status !== "done") return toolError(`The agent could not finish (${outcome.reason ?? outcome.status}).`);
 	return { content: [{ type: "text", text: outcome.text || "(no answer)" }] };
 }
 
-function toolError(text: string): unknown {
+function toolError(text: string): object {
 	return { content: [{ type: "text", text }], isError: true };
-}
-
-function negotiated(requested: unknown): string {
-	return (SUPPORTED_PROTOCOL_VERSIONS as readonly unknown[]).includes(requested) ? (requested as string) : LATEST_PROTOCOL_VERSION;
 }
 
 function callKey(req: IncomingMessage, principal: Principal, id: unknown): string {

@@ -138,3 +138,7 @@ A JSON-RPC error has an HTTP status, a JSON-RPC code, and `data.code`:
 ## Docs for coding agents
 
 `POST /docs/mcp` serves this repo's docs for people building on t10, over MCP and with no token, as the workspace's [docs contract](../../contracts/docs/README.md) describes. `node packages/agent-pi/src/docs.ts <addr>` serves only that route, for the contract's suite.
+
+## MCP versions
+
+`/docs/mcp` and the agent's own `POST /mcp` speak `2026-07-28`, which has no handshake and no session, and the four versions before it, by the workspace's [MCP contract](../../contracts/mcp/README.md). To cancel a call, a client of `2026-07-28` closes its request. An older client sends `notifications/cancelled` with the `Mcp-Session-Id` that `initialize` gave it.
