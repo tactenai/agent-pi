@@ -1,12 +1,13 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
 	type CallToolResult,
-	McpClient,
+	type McpClient,
 	type McpTransport,
 	type Tool as McpTool,
 	StdioTransport,
 	StreamableHttpTransport,
 } from "@earendil-works/pi-mcp";
+import { callMeta, connectClient, versionRefused } from "./client.ts";
 import { bearerProvider, type BearerSource } from "./token.ts";
 import { type CatalogEntry, compilePattern, offeredName, type ToolCatalog } from "../tools/catalog.ts";
 import type { Logger } from "../util/log.ts";
@@ -109,7 +110,6 @@ const fetchWithCallHeaders: typeof fetch = (input, init) => {
 	return fetch(input, { ...init, headers });
 };
 
-const CLIENT_INFO = { name: "agent-pi", version: "0.1.0" };
 const MAX_BACKOFF_MS = 60_000;
 
 /** Raised for a call that cannot reach its server; becomes the model's error result. */
@@ -127,6 +127,8 @@ export class McpManager {
 	readonly #maxGrantClients: number;
 	readonly #grantClientIdleMs: number;
 	readonly #createTransport: NonNullable<McpManagerOptions["createTransport"]>;
+	/** Servers that speak only the current MCP version, by name, as their last connection found. */
+	readonly #currentOnly = new Set<string>();
 	readonly #sweep: ReturnType<typeof setInterval>;
 	#closed = false;
 
@@ -203,13 +205,18 @@ export class McpManager {
 		// Asking for progress makes the timeout an idle one: a server still working renews it.
 		const options = { timeoutMs: config.callTimeoutMs ?? 30_000, onProgress: () => undefined, ...(signal === undefined ? {} : { signal }) };
 		const _meta = config.transport === "http" && config.agentContext === true ? await meta?.() : undefined;
-		const call = (client: McpClient) =>
-			_meta === undefined
-				? client.callTool(entry.mcpName, args, options)
-				: client.request<CallToolResult>("tools/call", { name: entry.mcpName, arguments: args, _meta }, options);
+		const call = (client: McpClient) => callMeta.run(_meta, () => client.callTool(entry.mcpName, args, options));
 		if (config.transport === "http" && config.auth === "grant") return this.#viaGrant(config, entry, caller, call);
 		const client = server.client ?? (await this.#connect(server));
-		return call(client);
+		try {
+			return await call(client);
+		} catch (error) {
+			if (!versionRefused(error)) throw error;
+			// The server changed under the connection, and ran nothing. A new connection finds its version again.
+			if (server.client === client) server.client = undefined;
+			void client.close().catch(() => undefined);
+			return call(await this.#connect(server));
+		}
 	}
 
 	/**
@@ -239,6 +246,19 @@ export class McpManager {
 	): Promise<CallToolResult> {
 		const key = await caller?.key();
 		if (caller === undefined || key === undefined) throw new McpUnavailableError(`${entry.name} needs an agent grant, and this run has none.`);
+		try {
+			return await this.#grantCall(config, key, caller, call);
+		} catch (error) {
+			if (!versionRefused(error)) throw error;
+			const stale = `${config.name}\0${key}`;
+			const user = this.#grantClients.get(stale);
+			this.#grantClients.delete(stale);
+			if (user !== undefined) this.#retire(user);
+			return this.#grantCall(config, key, caller, call);
+		}
+	}
+
+	async #grantCall(config: HttpServerConfig, key: string, caller: McpCaller, call: (client: McpClient) => Promise<CallToolResult>): Promise<CallToolResult> {
 		const user = this.#grantClient(config, key, await caller.token());
 		user.calls++;
 		try {
@@ -272,17 +292,18 @@ export class McpManager {
 		if (server.client !== undefined) return Promise.resolve(server.client);
 		server.connecting ??= (async () => {
 			const config = server.config;
-			const client = new McpClient(CLIENT_INFO);
+			let client: McpClient | undefined;
 			try {
-				await client.connect(this.#createTransport(config, config.transport === "http" ? (config.headers ?? {}) : {}));
+				client = await this.#open(config, config.transport === "http" ? (config.headers ?? {}) : {});
+				const opened = client;
 				await this.#list(server, client);
 				client.onNotification("notifications/tools/list_changed", () => {
-					void this.#list(server, client).catch((error: unknown) =>
+					void this.#list(server, opened).catch((error: unknown) =>
 						this.#log.warn("mcp.relist_failed", { server: config.name, error: message(error) }),
 					);
 				});
 				client.onClose(() => {
-					if (server.client !== client || this.#closed) return;
+					if (server.client !== opened || this.#closed) return;
 					server.client = undefined;
 					this.#log.warn("mcp.disconnected", { server: config.name });
 					this.#scheduleRetry(server, "connection closed");
@@ -297,7 +318,7 @@ export class McpManager {
 				this.#log.info("mcp.connected", { server: config.name, tools: this.#catalog.entries(config.name).length });
 				return client;
 			} catch (error) {
-				await client.close().catch(() => undefined);
+				await client?.close().catch(() => undefined);
 				this.#scheduleRetry(server, message(error));
 				throw new McpUnavailableError(`MCP server ${config.name} is unavailable: ${message(error)}`);
 			} finally {
@@ -306,6 +327,19 @@ export class McpManager {
 			}
 		})();
 		return server.connecting;
+	}
+
+	/** Connect in the version the server speaks, and remember which for its next connection. */
+	async #open(config: McpServerConfig, headers: Readonly<Record<string, string>>): Promise<McpClient> {
+		const { client, currentOnly } = await connectClient(
+			() => this.#createTransport(config, headers),
+			this.#currentOnly.has(config.name),
+			// Among them, each tool left out for an `x-mcp-header` that breaks the rules, by name and with the reason.
+			(error) => this.#log.warn("mcp.client_error", { server: config.name, error: message(error) }),
+		);
+		if (currentOnly) this.#currentOnly.add(config.name);
+		else this.#currentOnly.delete(config.name);
+		return client;
 	}
 
 	#scheduleRetry(server: ServerState, reason: string): void {
@@ -362,12 +396,11 @@ export class McpManager {
 			[header]: header.toLowerCase() === "authorization" ? `Bearer ${token}` : token,
 		};
 		const connecting = (async () => {
-			const client = new McpClient(CLIENT_INFO);
+			let client: McpClient;
 			try {
-				await client.connect(this.#createTransport(config, headers));
+				client = await this.#open(config, headers);
 			} catch (error) {
 				this.#grantClients.delete(key);
-				await client.close().catch(() => undefined);
 				throw new McpUnavailableError(`MCP server ${config.name} is unavailable: ${message(error)}`);
 			}
 			client.onClose(() => {

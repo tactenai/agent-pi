@@ -99,7 +99,7 @@ async function route(
 	if (req.method === "OPTIONS") {
 		res.writeHead(204, {
 			"access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
-			"access-control-allow-headers": `authorization, content-type, accept, last-event-id, mcp-session-id, mcp-protocol-version, ${SESSION_HEADER}, ${AGENT_HEADER}, ${METHOD_HEADER}, ${TURN_HEADER}, ${TRACE_HEADER}, ${REQUEST_HEADER}`,
+			"access-control-allow-headers": `authorization, content-type, accept, last-event-id, mcp-session-id, mcp-protocol-version, mcp-method, mcp-name, ${SESSION_HEADER}, ${AGENT_HEADER}, ${METHOD_HEADER}, ${TURN_HEADER}, ${TRACE_HEADER}, ${REQUEST_HEADER}`,
 			"access-control-max-age": "600",
 		});
 		res.end();

@@ -151,8 +151,8 @@ Each tool takes the one parameter `task`.
 - `transport/mcp.ts` calls `AgentService.runTask`, behind the same authenticator and `Origin` check as `/agent`.
   Guardrails, shortcuts, limits, and grants apply as for any client. It is in core because plugins cannot add routes or
   stream.
-- Hand-written: `@earendil-works/pi-mcp` is client-only, and only `initialize`, `ping`, `tools/list`, `tools/call`, and
-  notifications are needed. `GET` and `DELETE` answer 405, which clients handle.
+- Hand-written: `@earendil-works/pi-mcp` is client-only, and only `initialize`, `server/discover`, `ping`,
+  `tools/list`, `tools/call`, and notifications are needed, in the versions `mcp/message.ts` reads. `GET` and `DELETE` answer 405, which clients handle.
 - Only declared capabilities are offered. An agent's inner tools are never re-exported, which would bypass its reasoning.
 - A call is one-shot: create a session, prompt, wait, close. Multi-turn is not offered. These sessions are transient:
   they are not in the owner's session index, so they are not listed and do not count toward `maxSessionsPerUser`.
@@ -160,10 +160,10 @@ Each tool takes the one parameter `task`.
   run resumes in the next process with nobody waiting, and its grant ends with its parent or by expiry.
 - A refusal (limits, guardrails, a bad task) is a tool result with `isError`, so the calling model can read and act on it.
   Protocol errors are for protocol mistakes, such as an unknown tool.
-- A disconnect or `notifications/cancelled` aborts the run. This differs from `/agent`, but here nobody could read the
+- A disconnect, or an older client's `notifications/cancelled`, aborts the run. This differs from `/agent`, but here nobody could read the
   answer.
 
-`initialize` issues an `Mcp-Session-Id`. It is random and the server stores nothing for it: a call may land on any
+`initialize`, which only clients of versions before `2026-07-28` send, issues an `Mcp-Session-Id`. It is random and the server stores nothing for it: a call may land on any
 replica, and 421 routing is not involved. It exists to scope cancels, which arrive on their own POST and name a request
 id, and every client numbers its requests from 1. A gateway that does not route by it still works, except that a cancel
 landing on another replica does nothing, and the run goes on to its end.
